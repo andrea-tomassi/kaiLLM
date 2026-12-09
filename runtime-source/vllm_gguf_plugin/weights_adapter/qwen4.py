@@ -721,7 +721,11 @@ class Qwen4GGUFAdapter(BaseGGUFWeightsAdapter):
                 self._parameter_dtypes["mtp." + name.removeprefix("model.")] = param.data.dtype
 
         # Auto CPU-RAM GGUF expert offload for tight-VRAM GPUs (e.g. 6 GB RTX 2060 / GTX 1660 Super).
-        self._maybe_plan_cpu_expert_offload(model)
+        # Not for the MTP draft: it is measured after the target model has filled VRAM, so the plan offloads all of
+        # its experts, and the drafter then indexes a layer that no longer holds every expert (IndexError in
+        # _stage_and_copy_experts). Its single layer of experts stays on the GPU.
+        if not self.is_mtp:
+            self._maybe_plan_cpu_expert_offload(model)
 
     def _maybe_plan_cpu_expert_offload(self, model: torch.nn.Module) -> None:
         env = os.environ.get("KAILLM_QWEN4_EXPERT_OFFLOAD", "auto").strip().lower()
