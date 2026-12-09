@@ -136,7 +136,11 @@ def gpu_capability(device="0"):
 
 
 def target_environment(capability, payload=None):
-    """The serving catalog's environment for this compute capability, or None when the catalog has no such target."""
+    """The serving catalog's environment for this compute capability, or None when the catalog has no such target.
+    Ada (8.9) runs the sm86 target: its cubins are supported on any GPU of the same major revision with an equal
+    or higher minor revision (NVIDIA, Ada GPU Architecture Compatibility Guide)."""
+    if capability == "8.9":
+        capability = "8.6"
     try:
         catalog = json.loads((Path(payload or payload_root()) / "deployment/serving-catalog.json").read_text())
         target = catalog["targets"][capability]

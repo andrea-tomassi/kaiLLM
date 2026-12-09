@@ -358,7 +358,7 @@ def parser():
     serve.add_argument("--pipeline-parallel-size", type=int, default=1,
                        help="Number of GPUs to use for successive model layers")
     serve.add_argument("--dry-run", action="store_true", help="Prepare a command without starting the runtime")
-    serve.add_argument("--compute-capability", choices=("7.5", "8.6", "12.0", "12.1"), help=argparse.SUPPRESS)
+    serve.add_argument("--compute-capability", choices=("7.5", "8.6", "8.9", "12.0", "12.1"), help=argparse.SUPPRESS)
     return result
 
 
@@ -383,12 +383,16 @@ def prepare_serve(args, forwarded):
         raise ValueError("Select at least one distinct CUDA device per pipeline stage")
     gpu = None if args.compute_capability else query_gpu(device)
     capability = args.compute_capability or gpu["compute_capability"]
-    if capability not in ("7.5", "8.6", "12.0", "12.1"):
-        raise ValueError("Supported CUDA compute capabilities are 7.5, 8.6, 12.0 and 12.1")
+    if capability not in ("7.5", "8.6", "8.9", "12.0", "12.1"):
+        raise ValueError("Supported CUDA compute capabilities are 7.5, 8.6, 8.9, 12.0 and 12.1")
+    # Ada (8.9) runs the sm86 binaries: a cubin is supported on any GPU of the same major revision with an equal or
+    # higher minor revision (NVIDIA, Ada GPU Architecture Compatibility Guide). The runtime reports it as 8.6 so that
+    # every kernel selector takes the Ampere path; deployment/ada_compat.py does that in the child.
+    ampere_aliases = {"7.5", "8.6", "8.9"}
     # DSpine adds a 1.5 GB drafter. On GPUs with 16 GB or less, a 1 GiB KV cache (8,192 tokens for one sequence) and
     # 512-token prefill chunks keep the server within the GPU's memory: beyond it, decoding gets about 4x slower.
     small_dspine = any(a == "--dspine" or a.startswith("--dspine=") for a in forwarded) and (
-        gpu["total_memory_MiB"] is not None and gpu["total_memory_MiB"] <= 16 * 1024 if gpu else capability in ("7.5", "8.6"))
+        gpu["total_memory_MiB"] is not None and gpu["total_memory_MiB"] <= 16 * 1024 if gpu else capability in ampere_aliases)
     kv = args.kv_cache_memory_bytes
     if kv is not None and kv <= 0:
         raise ValueError("KV reservation must be positive")
@@ -404,7 +408,7 @@ def prepare_serve(args, forwarded):
     )
     auto_sized_kv = False
     if kv is None:
-        base_kv = 2**30 if small_dspine else (2 if capability in ("7.5", "8.6") else 4) * 2**30
+        base_kv = 2**30 if small_dspine else (2 if capability in ampere_aliases else 4) * 2**30
         if small_dspine:
             kv = base_kv
         else:

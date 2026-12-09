@@ -16,9 +16,13 @@ from vllm_gguf_plugin import serve, serving_defaults, serving_policy as policy
 def prepare(args, inherited, executable=sys.executable):
     family = serving_defaults.inspect(args.model)
     capability = args.compute_capability or policy.discover_capability()
-    architecture = {"7.5": "sm75", "8.6": "sm86", "12.0": "sm120", "12.1": "sm121"}.get(capability)
+    architecture = {"7.5": "sm75", "8.6": "sm86", "8.9": "sm86", "12.0": "sm120", "12.1": "sm121"}.get(capability)
     if architecture is None:
-        raise ValueError("Supported CUDA compute capabilities are 7.5, 8.6, 12.0 and 12.1")
+        raise ValueError("Supported CUDA compute capabilities are 7.5, 8.6, 8.9, 12.0 and 12.1")
+    # Ada (8.9) takes the sm86 catalog target: its cubins run on any GPU of the same major revision with an equal or
+    # higher minor revision (NVIDIA, Ada GPU Architecture Compatibility Guide). The runtime itself is told the card is
+    # 8.6, so every kernel selector takes the Ampere path (deployment/ada_compat.py, loaded by the child below).
+    ada = capability == "8.9"
     if architecture == "sm121":
         if family["architecture"] != "inkling2_loop":
             raise ValueError("The DGX Spark target currently supports fixed-loop Inkling GGUFs")
@@ -28,7 +32,7 @@ def prepare(args, inherited, executable=sys.executable):
     # The benchmark starts with the same closed GGUF environment.
     inherited = {k: v for k, v in inherited.items()
                  if not k.startswith("VLLM_GGUF_")}
-    selected = policy.load_target(args.catalog, capability, package, inherited)
+    selected = policy.load_target(args.catalog, "8.6" if ada else capability, package, inherited)
     core_root = args.core_root or ROOT / "compatible-vllm/core"
     core = policy.verify_core_contract(selected["core_contract"], [str(core_root)])
     if getattr(args, "dspark", None):
@@ -74,6 +78,10 @@ def prepare(args, inherited, executable=sys.executable):
         ROOT / "deployment", ROOT, core_root, ROOT / "gguf-reader", ROOT / "third-party"
     )))
     environment["PATH"] = str(Path(executable).absolute().parent) + os.pathsep + environment.get("PATH", "")
+    if ada:
+        # The child process tree imports deployment/sitecustomize.py at start-up (deployment/ is first on
+        # PYTHONPATH below), which reports the (8, 9) card as (8, 6) to torch: ada_compat.py.
+        environment["KAILLM_ADA_AS_AMPERE"] = "1"
     try:
         ninja = metadata.distribution("ninja")
     except metadata.PackageNotFoundError:
