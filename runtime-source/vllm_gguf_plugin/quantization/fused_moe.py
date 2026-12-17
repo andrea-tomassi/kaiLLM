@@ -402,11 +402,22 @@ def _apply_cpu_offloaded_gguf_moe(
     type13 = layer.w13_qweight_type.weight_type
     type2 = layer.w2_qweight_type.weight_type
     act_name = layer.activation.value
+    # vLLM warms the CUDA graph capture with placeholder routing: -1 means "no expert". Its routing weight
+    # is zero, so the token must contribute nothing, but the sentinel is not an expert id and must not reach
+    # index_select on the host tables ("index out of range"). Zero the weight of every sentinel slot first,
+    # then point the slot at expert 0: the kernel scales expert 0 by that zero weight, the result is unchanged,
+    # and no device tensor is read from the host (that would synchronise the stream being warmed).
     flat_ids = topk_ids.reshape(-1)
+    if bool((flat_ids < 0).any()):
+        topk_weights = torch.where(topk_ids < 0, torch.zeros_like(topk_weights), topk_weights)
+        topk_ids = torch.where(topk_ids < 0, torch.zeros_like(topk_ids), topk_ids)
+        flat_ids = topk_ids.reshape(-1)
     unique_e, inv = torch.unique(flat_ids, sorted=True, return_inverse=True)
     inv_2d = inv.reshape_as(topk_ids).to(topk_ids.dtype)
     unique_cpu = unique_e.to(device="cpu", dtype=torch.long)
     u = int(unique_cpu.numel())
+    if u == 0:
+        return torch.zeros_like(x)
     chunk_e = max(1, int(os.environ.get("KAILLM_GGUF_OFFLOAD_EXPERT_CHUNK", "64")))
 
     w13_host = layer.w13_qweight
